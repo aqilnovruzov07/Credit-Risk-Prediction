@@ -37,9 +37,5 @@ This project analyzes customer financial information and estimates the risk of l
 - PR-AUC
 
 ## Application
+(https://credit-risk-p.streamlit.app/)
 
-The Streamlit application allows users to enter loan information and receive a predicted default probability.
-
-## Disclaimer
-
-This project is for educational purposes and is not intended for real-world lending decisions.
