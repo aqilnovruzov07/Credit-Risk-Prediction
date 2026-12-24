@@ -5,7 +5,10 @@ import joblib
 import uuid
 from pathlib import Path
 
-# PostHog analitikası
+# --------------------------------------------------
+# 1. PostHog kitabxanası
+# --------------------------------------------------
+
 try:
     from posthog import Posthog
 except ImportError:
@@ -13,7 +16,7 @@ except ImportError:
 
 
 # --------------------------------------------------
-# 1. Səhifə parametrləri
+# 2. Səhifə parametrləri
 # --------------------------------------------------
 
 st.set_page_config(
@@ -29,106 +32,150 @@ st.write(
 
 
 # --------------------------------------------------
-# 2. PostHog analitika sistemi
+# 3. PostHog analitika sistemi
 # --------------------------------------------------
 
 @st.cache_resource
 def create_posthog_client(project_token, host):
+
     return Posthog(
         project_token,
         host=host,
-        disable_geoip=True,
-        flush_at=1
+        debug=True,
+        sync_mode=True,
+        timeout=10,
+        disable_geoip=True
     )
 
 
 def get_analytics_client():
 
     if Posthog is None:
-        return None
+        return None, "PostHog kitabxanası quraşdırılmayıb."
 
     try:
-        token = st.secrets.get("POSTHOG_PROJECT_TOKEN", "")
+
+        token = st.secrets["POSTHOG_PROJECT_TOKEN"]
+
         host = st.secrets.get(
             "POSTHOG_HOST",
             "https://us.i.posthog.com"
         )
 
         if not token:
-            return None
+            return None, "PostHog Project Token tapılmadı."
 
-        return create_posthog_client(token, host)
+        client = create_posthog_client(token, host)
 
-    except Exception:
-        return None
+        return client, None
+
+    except Exception as e:
+
+        return None, str(e)
+
+
+def show_analytics_error(message):
+
+    if not st.session_state.get("analytics_error_shown", False):
+
+        st.warning(
+            f"PostHog analitika xətası: {message}"
+        )
+
+        st.session_state.analytics_error_shown = True
 
 
 def track_event(event_name, properties=None):
 
-    client = get_analytics_client()
+    client, error = get_analytics_client()
 
     if client is None:
+        show_analytics_error(error)
         return False
 
     try:
+
         client.capture(
             event_name,
             distinct_id=st.session_state.analytics_session_id,
             properties=properties or {},
-            options={"process_person_profile": False},
+            options={
+                "process_person_profile": False
+            },
             disable_geoip=True
         )
+
         return True
 
-    except Exception:
+    except Exception as e:
+
+        show_analytics_error(
+            f"{type(e).__name__}: {e}"
+        )
+
         return False
 
 
-# Hər Streamlit sessiyası üçün təsadüfi ID
+# Hər ziyarətçi sessiyası üçün təsadüfi ID
 if "analytics_session_id" not in st.session_state:
+
     st.session_state.analytics_session_id = str(uuid.uuid4())
 
 
-# Tətbiqin açılmasını bir dəfə qeydə al
-if not st.session_state.get("app_opened_tracked", False):
+# Tətbiqin açılmasını bir dəfə qeyd et
+if not st.session_state.get("app_opened_attempted", False):
 
-    if track_event("app_opened", {
-        "app_name": "Credit Risk Prediction"
-    }):
-        st.session_state.app_opened_tracked = True
+    st.session_state.app_opened_attempted = True
+
+    track_event(
+        "app_opened",
+        {
+            "app_name": "Credit Risk Prediction"
+        }
+    )
 
 
 # --------------------------------------------------
-# 3. Modelin yüklənməsi
+# 4. Modelin yüklənməsi
 # --------------------------------------------------
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-MODEL_PATH = BASE_DIR / "models" / "credit_risk_logistic.pkl"
+
+MODEL_PATH = (
+    BASE_DIR / "models" / "credit_risk_logistic.pkl"
+)
 
 
 @st.cache_resource
 def load_model():
+
     artifact = joblib.load(MODEL_PATH)
+
     return artifact["model"], artifact["threshold"]
 
 
 try:
+
     model, threshold = load_model()
 
 except FileNotFoundError:
+
     st.error(
         "Model faylı tapılmadı. "
         "credit_risk_logistic.pkl faylını models qovluğuna yerləşdir."
     )
+
     st.stop()
 
 except Exception as e:
+
     st.error(f"Model yüklənərkən xəta baş verdi: {e}")
+
     st.stop()
 
 
 # --------------------------------------------------
-# 4. İstifadəçi məlumatları
+# 5. İstifadəçi məlumatları
 # --------------------------------------------------
 
 st.subheader("Kredit məlumatlarını daxil edin")
@@ -217,7 +264,7 @@ with st.form("credit_form"):
 
 
 # --------------------------------------------------
-# 5. Proqnoz
+# 6. Proqnoz və analitika
 # --------------------------------------------------
 
 if submitted:
@@ -225,6 +272,7 @@ if submitted:
     loan_percent_income = loan_amount / income
 
     input_data = pd.DataFrame([{
+
         "person_age": age,
         "person_income": income,
         "person_home_ownership": home,
@@ -236,17 +284,22 @@ if submitted:
         "loan_percent_income": loan_percent_income,
         "cb_person_default_on_file": previous_default,
         "cb_person_cred_hist_length": credit_history
+
     }])
 
     try:
 
         probability = model.predict_proba(input_data)[0][1]
+
         prediction = int(probability >= threshold)
 
-        # Analitika üçün yalnız risk kateqoriyasını göndəririk.
+        # Yalnız risk kateqoriyasını analitikaya göndəririk.
         # Kredit məlumatları və ehtimal faizi göndərilmir.
+
         risk_category = (
-            "high_risk" if prediction == 1 else "low_risk"
+            "high_risk"
+            if prediction == 1
+            else "low_risk"
         )
 
         track_event(
@@ -257,6 +310,7 @@ if submitted:
         )
 
         st.divider()
+
         st.subheader("Analiz nəticəsi")
 
         st.metric(
@@ -291,17 +345,19 @@ if submitted:
 
     except Exception as e:
 
-        st.error(f"Proqnoz zamanı xəta baş verdi: {e}")
+        st.error(
+            f"Proqnoz zamanı xəta baş verdi: {e}"
+        )
 
 
 # --------------------------------------------------
-# 6. Məxfilik haqqında məlumat
+# 7. Məxfilik məlumatı
 # --------------------------------------------------
 
 st.divider()
 
 st.caption(
-    "Analitika məqsədilə təsadüfi sessiya ID-si və proqnozun "
-    "risk kateqoriyası qeydə alınır. Daxil edilən kredit məlumatları "
-    "analitika sisteminə göndərilmir."
+    "Analitika məqsədilə təsadüfi sessiya ID-si və "
+    "proqnozun risk kateqoriyası qeydə alınır. "
+    "Daxil edilən kredit məlumatları PostHog-a göndərilmir."
 )
