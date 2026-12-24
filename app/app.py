@@ -2,7 +2,15 @@
 import streamlit as st
 import pandas as pd
 import joblib
+import uuid
 from pathlib import Path
+
+# PostHog analitikası
+try:
+    from posthog import Posthog
+except ImportError:
+    Posthog = None
+
 
 # --------------------------------------------------
 # 1. Səhifə parametrləri
@@ -15,34 +23,112 @@ st.set_page_config(
 )
 
 st.title("💳 Credit Risk Prediction")
-st.write("Logistic Regression modeli ilə kredit riskinin qiymətləndirilməsi.")
+st.write(
+    "Logistic Regression modeli ilə kredit riskinin qiymətləndirilməsi."
+)
+
 
 # --------------------------------------------------
-# 2. Modelin yüklənməsi
+# 2. PostHog analitika sistemi
+# --------------------------------------------------
+
+@st.cache_resource
+def create_posthog_client(project_token, host):
+    return Posthog(
+        project_token,
+        host=host,
+        disable_geoip=True,
+        flush_at=1
+    )
+
+
+def get_analytics_client():
+
+    if Posthog is None:
+        return None
+
+    try:
+        token = st.secrets.get("POSTHOG_PROJECT_TOKEN", "")
+        host = st.secrets.get(
+            "POSTHOG_HOST",
+            "https://us.i.posthog.com"
+        )
+
+        if not token:
+            return None
+
+        return create_posthog_client(token, host)
+
+    except Exception:
+        return None
+
+
+def track_event(event_name, properties=None):
+
+    client = get_analytics_client()
+
+    if client is None:
+        return False
+
+    try:
+        client.capture(
+            event_name,
+            distinct_id=st.session_state.analytics_session_id,
+            properties=properties or {},
+            options={"process_person_profile": False},
+            disable_geoip=True
+        )
+        return True
+
+    except Exception:
+        return False
+
+
+# Hər Streamlit sessiyası üçün təsadüfi ID
+if "analytics_session_id" not in st.session_state:
+    st.session_state.analytics_session_id = str(uuid.uuid4())
+
+
+# Tətbiqin açılmasını bir dəfə qeydə al
+if not st.session_state.get("app_opened_tracked", False):
+
+    if track_event("app_opened", {
+        "app_name": "Credit Risk Prediction"
+    }):
+        st.session_state.app_opened_tracked = True
+
+
+# --------------------------------------------------
+# 3. Modelin yüklənməsi
 # --------------------------------------------------
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 MODEL_PATH = BASE_DIR / "models" / "credit_risk_logistic.pkl"
+
 
 @st.cache_resource
 def load_model():
     artifact = joblib.load(MODEL_PATH)
     return artifact["model"], artifact["threshold"]
 
+
 try:
     model, threshold = load_model()
+
 except FileNotFoundError:
     st.error(
         "Model faylı tapılmadı. "
         "credit_risk_logistic.pkl faylını models qovluğuna yerləşdir."
     )
     st.stop()
+
 except Exception as e:
     st.error(f"Model yüklənərkən xəta baş verdi: {e}")
     st.stop()
 
+
 # --------------------------------------------------
-# 3. İstifadəçi məlumatları
+# 4. İstifadəçi məlumatları
 # --------------------------------------------------
 
 st.subheader("Kredit məlumatlarını daxil edin")
@@ -52,6 +138,7 @@ with st.form("credit_form"):
     col1, col2 = st.columns(2)
 
     with col1:
+
         age = st.number_input(
             "Yaş",
             min_value=18,
@@ -86,6 +173,7 @@ with st.form("credit_form"):
         )
 
     with col2:
+
         intent = st.selectbox(
             "Kredit məqsədi",
             [
@@ -127,8 +215,9 @@ with st.form("credit_form"):
         use_container_width=True
     )
 
+
 # --------------------------------------------------
-# 4. Proqnoz
+# 5. Proqnoz
 # --------------------------------------------------
 
 if submitted:
@@ -150,8 +239,22 @@ if submitted:
     }])
 
     try:
+
         probability = model.predict_proba(input_data)[0][1]
         prediction = int(probability >= threshold)
+
+        # Analitika üçün yalnız risk kateqoriyasını göndəririk.
+        # Kredit məlumatları və ehtimal faizi göndərilmir.
+        risk_category = (
+            "high_risk" if prediction == 1 else "low_risk"
+        )
+
+        track_event(
+            "prediction_completed",
+            {
+                "risk_category": risk_category
+            }
+        )
 
         st.divider()
         st.subheader("Analiz nəticəsi")
@@ -164,9 +267,18 @@ if submitted:
         st.progress(float(probability))
 
         if prediction == 1:
-            st.error("⚠️ Yüksək risk: Model default ehtimalını yüksək qiymətləndirir.")
+
+            st.error(
+                "⚠️ Yüksək risk: Model default ehtimalını "
+                "yüksək qiymətləndirir."
+            )
+
         else:
-            st.success("✅ Aşağı risk: Model default ehtimalını nisbətən aşağı qiymətləndirir.")
+
+            st.success(
+                "✅ Aşağı risk: Model default ehtimalını "
+                "nisbətən aşağı qiymətləndirir."
+            )
 
         st.write(
             f"Modelin qərar həddi: **{threshold}**"
@@ -178,4 +290,18 @@ if submitted:
         )
 
     except Exception as e:
+
         st.error(f"Proqnoz zamanı xəta baş verdi: {e}")
+
+
+# --------------------------------------------------
+# 6. Məxfilik haqqında məlumat
+# --------------------------------------------------
+
+st.divider()
+
+st.caption(
+    "Analitika məqsədilə təsadüfi sessiya ID-si və proqnozun "
+    "risk kateqoriyası qeydə alınır. Daxil edilən kredit məlumatları "
+    "analitika sisteminə göndərilmir."
+)
